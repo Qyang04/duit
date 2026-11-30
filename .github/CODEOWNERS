@@ -1,0 +1,3 @@
+# Every change needs the owner's review: the "protect-main-review" ruleset requires a code-owner
+# approval, so an approval from a bot or app identity never counts. Red-zone file (Step 2 guard).
+* @Qyang04

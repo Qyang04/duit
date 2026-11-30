@@ -170,17 +170,26 @@ jobs:
         run: docker push --all-tags "$IMAGE"
 
   # GitOps: CI never touches the cluster. It writes the new tag into Git; Argo CD deploys it.
-  # Commits made with GITHUB_TOKEN do not start new workflow runs, so this cannot loop.
+  # main is protected (rulesets "protect-main": PR + green CI; "protect-main-review": code-owner
+  # approval; see .github/rulesets/). This job is the only direct pusher: it uses the repo's write
+  # deploy key, the only actor allowed to bypass both rulesets for a push. GITHUB_TOKEN
+  # cannot be a bypass actor, so an agent holding it can open PRs but never land on main.
+  # A deploy-key push does start workflows, but it changes only deploy/** (paths-ignore): no loop.
+  # The key is a secret of the "staging" environment, which only main may use: a workflow edited
+  # on any other branch cannot read it.
   deploy-staging:
     needs: image
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    environment: staging
     permissions:
-      contents: write # commit the tag bump to main
+      contents: read # the push goes over SSH with the deploy key, not GITHUB_TOKEN
     steps:
       - name: Immutable tag of this commit's images (sha-<short>, as metadata-action wrote it)
         run: echo "TAG=sha-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ssh-key: ${{ secrets.STAGING_DEPLOY_KEY }}
       - name: Point staging at the new images (api and web)
         run: |
           case "$TAG" in sha-*) ;; *) echo "refusing non-immutable tag $TAG"; exit 1;; esac
