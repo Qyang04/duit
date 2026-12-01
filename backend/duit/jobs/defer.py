@@ -9,9 +9,9 @@ it is about (the transactional outbox pattern, with the queue table itself as th
 NOTIFY that wakes a worker is sent by a trigger on that insert, and Postgres delivers it only
 when the transaction commits, so a worker never sees a job before its data.
 
-It calls procrastinate_defer_jobs_v1, the same SQL function defer_async() ends up in. That
-function is part of the schema copy our migrations apply (see test_jobs: an upgrade that changes
-the schema fails CI until it is migrated).
+It calls procrastinate_defer_jobs_v2, the same SQL function defer_async() ends up in (since
+Procrastinate 3.12). That function is part of the schema our migrations apply (see test_jobs: an
+upgrade that changes the schema fails CI until it is migrated).
 """
 
 import json
@@ -23,11 +23,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 DEFER = text(
     """
-    SELECT (procrastinate_defer_jobs_v1(ARRAY[ROW(
+    SELECT (procrastinate_defer_jobs_v2(ARRAY[ROW(
         CAST(:queue AS varchar), CAST(:task AS varchar), CAST(:priority AS integer),
         CAST(:lock AS text), CAST(:queueing_lock AS text), CAST(:args AS jsonb),
-        NULL::timestamptz
-    )]::procrastinate_job_to_defer_v1[]))[1]
+        NULL::timestamptz, NULL::procrastinate_lock_mode
+    )]::procrastinate_job_to_defer_v2[]))[1]
     """
 )
 
