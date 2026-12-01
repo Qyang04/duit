@@ -23,13 +23,18 @@ pytestmark = pytest.mark.anyio
 # The newest Procrastinate SQL migration our Alembic migrations include. When an upgrade
 # brings newer files, add an Alembic migration that runs them (copied into
 # migrations/sql/procrastinate/), then move this marker.
-SCHEMA_INCLUDES = "03.11.00_01_pre_fetch_job_skip_null_lock.sql"
+SCHEMA_INCLUDES = "03.12.00_03_pre_add_todo_doing_lock_index.sql"
+# "post" files wait for a later deploy (see migration 41ab03f12a75): they drop what the previous
+# version's code calls. Listed here until their own migration ships, then removed.
+POST_PENDING = {"03.12.00_50_post_add_lock_mode.sql", "03.12.00_51_post_drop_id_lock_index.sql"}
 
 
 def test_every_procrastinate_migration_is_in_our_migrations() -> None:
     shipped = Path(procrastinate.__file__).parent / "sql" / "migrations"
-    newer = sorted(p.name for p in shipped.glob("*.sql") if p.name > SCHEMA_INCLUDES)
-    assert newer == [], f"Procrastinate was upgraded: migrate the database with {newer}"
+    newer = {p.name for p in shipped.glob("*.sql") if p.name > SCHEMA_INCLUDES}
+    missing = sorted(newer - POST_PENDING)
+    assert missing == [], f"Procrastinate was upgraded: migrate the database with {missing}"
+    assert newer >= POST_PENDING, "a pending post-migration is applied now: drop it from the list"
 
 
 def test_the_periodic_jobs_are_scheduled() -> None:
