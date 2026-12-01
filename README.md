@@ -59,7 +59,36 @@ syncs `deploy/overlays/staging` to https://duit-staging.luiqiuyang.com in sync w
 Every push to `main` that changes an image deploys itself: CI builds, scans and pushes both images
 (`duit-api`, `duit-web`, one matrix job), then `deploy-staging` writes the `sha-<commit>` tag into both
 `images[].newTag` and commits it; Argo CD rolls it out.
-Rollback = revert that commit.
+Rollback = revert that commit (through a PR, see below).
+
+### Branch protection (how changes reach `main`)
+
+`main` auto-deploys to staging, which holds real data, so nothing lands on it without a PR, green
+CI and the owner. Two repository rulesets, kept as code in `.github/rulesets/` and applied with
+`gh api -X POST repos/Qyang04/duit/rulesets --input <file>` (to change one: `PUT .../rulesets/<id>`):
+
+| Ruleset | Rules | Who may bypass |
+|---|---|---|
+| `protect-main` | No deletion, no force push, PR required, required checks `test`, `web`, `image (api)`, `image (web)` pinned to GitHub Actions (`integration_id` 15368, so no other token can post a fake green status) | Deploy key only |
+| `protect-main-review` | PR needs 1 approval from a code owner (`.github/CODEOWNERS`: `* @Qyang04`), stale approvals dismissed, the last push must be approved by someone else | Admin (via a PR only) and the deploy key |
+
+A bypass covers only its own ruleset, so the owner can merge their own PR without an approval
+but never with red CI; an agent's PR needs green CI and the owner's approval (an approval from a
+bot or app identity is not a code-owner approval). Nobody pushes to `main` directly.
+
+The one direct pusher is `deploy-staging`: `GITHUB_TOKEN` cannot bypass rulesets, so the job
+checks out with a write **deploy key** (`STAGING_DEPLOY_KEY`) and pushes the tag bump over SSH. The
+key is a secret of the `staging` **environment**, whose deployment-branch policy allows only
+`main`: a workflow on any other branch (or a PR) that asks for `environment: staging` is refused
+and never sees the key. The bot's commit only touches `deploy/**`, which `push` ignores, so it
+starts no new run. Rotate the key: new key pair, `gh repo deploy-key add --allow-write`, then
+`gh secret set STAGING_DEPLOY_KEY --env staging` (pass the file with `cmd /c "... < file"` on
+Windows PowerShell 5.1, whose pipes can re-encode it), delete the old key and the local copy.
+
+Merging from a phone: in the PR, tick "Merge without waiting for requirements to be met (bypass
+rules)". Verified in the mobile browser (github.com); not tried in the GitHub app.
+In an emergency (e.g. CI outage) an admin can set `protect-main`'s `enforcement` to `disabled`
+and re-enable it afterwards.
 
 ## Settings
 
@@ -259,7 +288,8 @@ cd web && npm ci && npm run dev                               # http://localhost
   No component library: native `popover` and form controls; motion respects reduced-motion.
 - Keyboard: `/` search, `j`/`k` move, `c` or Enter stamps a category, Esc.
 - Production: `Dockerfile.web` builds `out/` and serves it with nginx-unprivileged (UID 101, port
-  8080, read-only root, `/tmp` emptyDir). `web/scripts/csp.mjs` hashes the inline scripts Next.js
+  8080, read-only root, `/tmp` emptyDir). The base image comes from `ghcr.io/nginx/`, not Docker
+  Hub's `nginxinc/`, which stopped receiving nginx security releases after 1.30.6. `web/scripts/csp.mjs` hashes the inline scripts Next.js
   emits and writes the CSP header (`script-src 'self'` + those hashes, no `unsafe-inline` for
   scripts), plus `nosniff`, `Referrer-Policy`, `Permissions-Policy`, COOP. Hashed assets are cached
   for a year, pages revalidate on every load.
