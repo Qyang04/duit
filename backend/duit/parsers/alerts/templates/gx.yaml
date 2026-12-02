@@ -1,4 +1,4 @@
-# GX Bank alerts (alerts@gxbank.my), sent through Amazon SES and signed by gxbank.my too
+# GX Bank alerts (alerts@gxbank.my), sent through Amazon SES and signed by gxbank.my too (guard test)
 # (DMARC p=REJECT). Layouts learned from masked copies (tools/email_layout.py).
 
 - name: gx-received
