@@ -136,6 +136,10 @@ that KSOPS uses inside Argo CD. Only values (`data`/`stringData`) are encrypted;
 | `POST /api/auth/totp/setup`, `/api/auth/totp/confirm` | Enrol an authenticator app; 2FA is enforced after confirm |
 
 - Passwords: argon2id (19 MiB, 2 passes, 1 lane; OWASP minimum), rehashed on login if parameters change.
+- Login limits (`duit/auth/throttle.py`, table `login_attempts`): per hour, 10 failures per client address
+  and 20 per email, then 429. The address comes from Traefik, which overwrites a client's own
+  `X-Forwarded-For`. Someone who knows the email can use up its 20 and block new logins for a while (open
+  sessions keep working); to unlock at once, delete that email's rows in `login_attempts`.
 - Sessions: random 256-bit token in a `__Host-duit_session` cookie (HttpOnly, Secure, SameSite=Strict);
   the database stores only its SHA-256. 14 days absolute, 2 days idle.
 - TOTP: RFC 6238, ±1 step drift, each code usable once; secret encrypted with `DUIT_DATA_KEY`,

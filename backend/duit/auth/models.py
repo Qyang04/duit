@@ -32,6 +32,18 @@ class User(Base):
         return self.totp_confirmed_at is not None
 
 
+class LoginAttempt(Base):
+    """A login that failed or is being checked; see duit.auth.throttle. No foreign key: attempts
+    on emails without an account count too."""
+
+    __tablename__ = "login_attempts"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
+    email: Mapped[str] = mapped_column(index=True)
+    client: Mapped[str] = mapped_column(index=True)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
 class UserSession(Base):
     """One row per logged-in browser. Deleting the row logs that browser out immediately."""
 
