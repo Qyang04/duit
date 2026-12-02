@@ -45,13 +45,21 @@ jobs:
               "backend/migrations/*", "backend/duit/*models.py", "backend/alembic.ini",
               "backend/pyproject.toml", "backend/uv.lock", "backend/tools/*",
               # Tests that guard red-zone code.
-              "backend/tests/conftest.py", "backend/tests/test_auth_*", "backend/tests/test_alerts.py",
+              "backend/tests/test_auth_*", "backend/tests/test_alerts.py",
               "backend/tests/test_inbox.py", "backend/tests/test_jobs.py",
               "backend/tests/test_documents.py", "backend/tests/test_email_layout.py",
               "backend/tests/test_ledger_schema.py", "backend/tests/test_db_url.py",
               "web/package.json", "web/package-lock.json", "web/tsconfig.json",
-              "web/next.config.ts", "web/nginx.conf", "web/scripts/*",
-              "web/src/app/login/*", "web/src/components/OtpInput.tsx", "web/src/api/http.ts",
+              "web/nginx.conf", "web/scripts/*", "web/src/app/login/*",
+              # Files that would override or shadow a red one.
+              "web/next.config.*", "web/postcss.config.*", "web/.postcssrc*",
+              "web/babel.config.*", "web/.babelrc*", "web/jsconfig.json", "*.npmrc",
+              "*ruff.toml", "*pyrightconfig.json", "*pytest.ini", "*tox.ini", "*setup.cfg",
+              "*uv.toml", "*.python-version", "*conftest.py", "*.trivyignore*", "*trivy.yaml", "*trivy-secret.yaml",
+              "*pytest.toml", "*npm-shrinkwrap.json", "backend/typings/*",
+              "web/app/*", "web/pages/*", "web/src/pages/*",
+              "web/src/api/http.*", "web/src/api/http/*", "web/src/components/OtpInput.*", "web/src/components/OtpInput/*",
+              "backend/duit/main_api/*", "backend/duit/*models/*",
           ]
           SUPPRESS = re.compile(
               r"type:\s*ignore|#\s*pyright:|noqa|pragma:\s*no cover"

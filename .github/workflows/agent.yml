@@ -1,0 +1,134 @@
+# The owner puts the label "agent" on their own issue: a worker edits a copy of the repo in a container,
+# a second job pushes the result to agent/** and opens a PR. Never pull_request_target, never staging.
+name: agent
+
+on:
+  issues:
+    types: [labeled]
+
+permissions: {}
+
+jobs:
+  work:
+    if: >-
+      vars.AGENT_ENABLED == 'true' && github.event.label.name == 'agent' &&
+      github.event.sender.login == 'Qyang04' && github.event.issue.user.login == 'Qyang04'
+    concurrency:
+      group: agent # one at a time; on the job, so a stranger's or other label's skipped run can't displace it
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: agent-llm
+    permissions:
+      contents: read # no checks/statuses: write, they would count as GitHub Actions (15368)
+    env:
+      # node:22-bookworm-slim on 2026-12-02
+      IMAGE: node@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+      WORKER: "@anthropic-ai/claude-code@2.1.331"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Copy the tree (no .git) and write the prompt
+        env:
+          TITLE: ${{ github.event.issue.title }}
+          BODY: ${{ github.event.issue.body }}
+        run: |
+          mkdir -p "$RUNNER_TEMP"/{work,task,worker}
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/work"
+          cp .github/agent/worker.sh "$RUNNER_TEMP/task/"
+          { cat .github/agent/prompt.md; printf '\n%s\n\n%s\n' "$TITLE" "$BODY"; } > "$RUNNER_TEMP/task/prompt.md"
+      - name: Block Azure metadata and wire server for containers
+        run: |
+          for ip in 169.254.169.254 168.63.129.16; do sudo iptables -I DOCKER-USER -d "$ip" -j DROP; done
+      - name: Install worker and web dependencies (in the container, no key)
+        run: |
+          box() { docker run --rm --user "$(id -u):$(id -g)" --cap-drop ALL \
+            --security-opt no-new-privileges --dns 1.1.1.1 --dns 8.8.8.8 -e HOME=/tmp "$@"; }
+          box -v "$RUNNER_TEMP/worker:/worker" -w /worker "$IMAGE" npm install --no-audit --no-fund "$WORKER"
+          box -v "$RUNNER_TEMP/work:/work" -w /work/web "$IMAGE" npm ci --no-audit --no-fund
+      - name: Work
+        shell: bash # with pipefail: a failed worker fails the job
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        # Worker output must not be read as workflow commands: "::" only counts at the start of a line (and
+        # \r starts a new one), "##[" counts anywhere.
+        run: |
+          timeout 35m docker run --rm --user "$(id -u):$(id -g)" --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 1024 --memory 10g --dns 1.1.1.1 --dns 8.8.8.8 \
+            -e HOME=/tmp -e CLAUDE_CODE_OAUTH_TOKEN -e NEXT_TELEMETRY_DISABLED=1 \
+            -v "$RUNNER_TEMP/work:/work" -v "$RUNNER_TEMP/worker:/worker:ro" \
+            -v "$RUNNER_TEMP/task:/task:ro" \
+            "$IMAGE" bash /task/worker.sh 2>&1 \
+            | LC_ALL=C tr -d '\r' | LC_ALL=C sed -u -e 's/##\[/# #[/g' -e 's/^/agent| /'
+      - name: Pack the tree (regular files only, token not in it)
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          exec 2>/dev/null # tool errors would print worker-chosen file names into the log
+          cd "$RUNNER_TEMP/work"
+          # a symlinked web/ would send the rm below outside the tree
+          test -d web && test ! -L web || { echo "web is not a real directory, refusing"; exit 1; }
+          rm -rf web/node_modules web/.next web/out
+          find . -name .git -prune -exec rm -rf {} +
+          special="$(find . ! -type f ! -type d)"
+          test -z "$special" || { echo "special files in the tree, refusing"; exit 1; }
+          # grep: 0 = token found, 1 = not found, 2 = could not check
+          rc=0; grep -rqF -e "$CLAUDE_CODE_OAUTH_TOKEN" . || rc=$?
+          test "$rc" = 1 || { echo "token check failed (grep exit $rc)"; exit 1; }
+          tar -cf "$RUNNER_TEMP/tree.tar" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tree
+          path: ${{ runner.temp }}/tree.tar
+          retention-days: 1
+
+  publish:
+    needs: work
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: agent-publish
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false # same commit as "work": github.sha
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tree
+          path: ${{ runner.temp }}/in
+      - name: Commit the worker's tree (nothing from it is executed)
+        env:
+          TITLE: ${{ github.event.issue.title }}
+          # No git config from the runner image: a .gitattributes in the tree finds no filter (e.g. lfs) to run.
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: /dev/null
+        run: |
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          tar -xf "$RUNNER_TEMP/in/tree.tar"
+          git add -A 2>/dev/null # warnings would print worker-chosen file names
+          git diff --cached --quiet && { echo "::error::the worker changed nothing; see the work job's log"; exit 1; }
+          git config user.name "duit-worker[bot]"
+          # id: gh api 'users/duit-worker[bot]' --jq .id
+          git config user.email "364086277+duit-worker[bot]@users.noreply.github.com"
+          git commit -q -m "$TITLE"
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Push agent/<issue>-<run> and open the PR
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          TITLE: ${{ github.event.issue.title }}
+          NUMBER: ${{ github.event.issue.number }}
+          REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          branch="agent/$NUMBER-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"
+          git push -q "https://x-access-token:$GH_TOKEN@github.com/$REPO.git" "HEAD:refs/heads/$branch"
+          printf 'Closes #%s\n\nRun log: %s\n' "$NUMBER" "$RUN_URL" > "$RUNNER_TEMP/body.md"
+          gh pr create -R "$REPO" --base main --head "$branch" --title "$TITLE" --body-file "$RUNNER_TEMP/body.md"
