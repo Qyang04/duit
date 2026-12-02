@@ -8,7 +8,7 @@ from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import exists, select, text
 
-from duit.auth import passwords, sessions, totp
+from duit.auth import passwords, sessions, throttle, totp
 from duit.auth.models import User
 from duit.core.crypto import decrypt, encrypt, load_data_key
 from duit.core.deps import AppSettings, Db
@@ -97,7 +97,17 @@ async def register(body: Credentials, db: Db, settings: AppSettings) -> UserOut:
 async def login(
     body: LoginRequest, request: Request, response: Response, db: Db, settings: AppSettings
 ) -> UserOut:
-    user = await db.scalar(select(User).where(User.email == body.email.lower()))
+    email = body.email.lower()
+    client = throttle.client_key(request.client.host if request.client else None)
+    attempt = await throttle.begin(db, email, client)
+    if attempt is None:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Too many attempts. Try again in an hour.",
+            headers={"Retry-After": str(int(throttle.WINDOW.total_seconds()))},
+        )
+
+    user = await db.scalar(select(User).where(User.email == email))
     if user is None:
         await passwords.burn_time(body.password)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, BAD_LOGIN)
@@ -107,6 +117,7 @@ async def login(
     if user.totp_enabled and user.totp_secret_enc is not None:
         if not body.totp_code:
             # Password was right; the client should now ask for the 6-digit code.
+            await throttle.forget(db, attempt)
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "TOTP code required")
         secret = decrypt(load_data_key(settings), user.totp_secret_enc, totp_aad(user)).decode()
         step = totp.match_step(secret, body.totp_code, user.totp_last_step)
@@ -116,6 +127,7 @@ async def login(
 
     if passwords.needs_rehash(user.password_hash):
         user.password_hash = await passwords.hash_password(body.password)
+    await throttle.clear(db, attempt)
     token = await sessions.create_session(db, user, request.headers.get("user-agent"))
     await db.commit()
     sessions.set_cookie(response, token)
