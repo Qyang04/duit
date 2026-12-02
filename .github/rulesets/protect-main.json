@@ -29,7 +29,8 @@
           { "context": "test", "integration_id": 15368 },
           { "context": "web", "integration_id": 15368 },
           { "context": "image (api)", "integration_id": 15368 },
-          { "context": "image (web)", "integration_id": 15368 }
+          { "context": "image (web)", "integration_id": 15368 },
+          { "context": "red-zone", "integration_id": 15368 }
         ]
       }
     }

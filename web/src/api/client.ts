@@ -1,17 +1,14 @@
 // Typed API client. `schema.d.ts` is generated from the API's OpenAPI document
 // (`npm run gen:api`), so a renamed field or endpoint is a compile error here, not a runtime bug.
-import createClient from "openapi-fetch";
+import type { components } from "./schema";
 
-import type { components, paths } from "./schema";
+export { api } from "./http";
 
 export type Transaction = components["schemas"]["TransactionOut"];
 export type TransactionPage = components["schemas"]["TransactionPage"];
 export type Category = components["schemas"]["CategoryOut"];
 export type Account = components["schemas"]["AccountOut"];
 export type User = components["schemas"]["UserOut"];
-
-// Same origin: the session cookie (HttpOnly, SameSite=Strict) rides along automatically.
-export const api = createClient<paths>({ baseUrl: "", credentials: "same-origin" });
 
 export class ApiError extends Error {
   constructor(

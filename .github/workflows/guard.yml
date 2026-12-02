@@ -1,0 +1,107 @@
+# Red-zone guard. Agent PRs (head branch agent/**, or from a fork) may not touch red-zone paths,
+# add check suppressions, or carry files whose diff can't be inspected.
+# Trusted PRs pass; the job summary lists red-zone files, suppressions and deleted tests.
+# The logic is inline on purpose: only a token with the "workflows" permission can change this file.
+name: guard
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  red-zone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # main...<this run's SHA>, not /pulls/N/files: the result sticks to the commit, so it must
+      # depend on the commit alone. /pulls/N/files shows whatever was pushed last, and a PR with
+      # another base could turn the same commit green.
+      - name: List changed files (API, no checkout)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: gh api "repos/$REPO/compare/main...$HEAD_SHA" > "$RUNNER_TEMP/compare.json"
+      - name: Check
+        env:
+          REPO: ${{ github.repository }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          python3 - "$RUNNER_TEMP/compare.json" <<'PY'
+          import fnmatch, json, os, re, sys
+
+          RED = [
+              ".github/*", "*.gitattributes", ".gitattributes", "*.gitignore", ".gitignore",
+              "*.gitmodules", ".gitmodules",
+              "*AGENTS.md", "*CLAUDE.md", ".claude/*",
+              ".sops.yaml", "*.enc.yaml", "*.enc.env", "*.env", "*.env.*", ".env*", "*/.env*",
+              "deploy/*", "*Dockerfile*", "*.dockerignore", ".dockerignore", "compose.yaml",
+              "backend/duit/auth/*", "backend/duit/core/*", "backend/duit/main_api.py",
+              "backend/duit/ingestion/*", "backend/duit/parsers/alerts/*",
+              "backend/migrations/*", "backend/duit/*models.py", "backend/alembic.ini",
+              "backend/pyproject.toml", "backend/uv.lock", "backend/tools/*",
+              # Tests that guard red-zone code.
+              "backend/tests/conftest.py", "backend/tests/test_auth_*", "backend/tests/test_alerts.py",
+              "backend/tests/test_inbox.py", "backend/tests/test_jobs.py",
+              "backend/tests/test_documents.py", "backend/tests/test_email_layout.py",
+              "backend/tests/test_ledger_schema.py", "backend/tests/test_db_url.py",
+              "web/package.json", "web/package-lock.json", "web/tsconfig.json",
+              "web/next.config.ts", "web/nginx.conf", "web/scripts/*",
+              "web/src/app/login/*", "web/src/components/OtpInput.tsx", "web/src/api/http.ts",
+          ]
+          SUPPRESS = re.compile(
+              r"type:\s*ignore|#\s*pyright:|noqa|pragma:\s*no cover"
+              r"|@ts-ignore|@ts-expect-error|@ts-nocheck|eslint-disable"
+              r"|pytest\.mark\.(skip|xfail)|pytest\.(skip|xfail)\(|importorskip"
+              r"|\b(it|test|describe)\.(skip|only)\("
+          )
+          TEST_FILE = re.compile(r"(^|/)(test_[^/]*\.py|[^/]*\.(test|spec)\.tsx?)$")
+
+          with open(sys.argv[1], encoding="utf-8") as fh:
+              files = json.load(fh)["files"]
+          untrusted = os.environ["HEAD_REF"].startswith("agent/") or os.environ["HEAD_REPO"] != os.environ["REPO"]
+
+          def red(path: str) -> bool:
+              return any(fnmatch.fnmatchcase(path, p) for p in RED)
+
+          red_hits, suppress_hits, uninspectable, deleted_tests = [], [], [], []
+          for f in files:
+              paths = [f["filename"]] + ([f["previous_filename"]] if f.get("previous_filename") else [])
+              if any(red(p) for p in paths):
+                  red_hits.append(" <- ".join(paths))
+              if f["status"] == "removed":
+                  if TEST_FILE.search(f["filename"]):
+                      deleted_tests.append(f"{f['filename']} (file deleted)")
+                  continue
+              if "patch" not in f:  # binary, oversized, pure rename or empty file: can't inspect
+                  uninspectable.append(f["filename"])
+                  continue
+              # No "+++"/"---" headers in an API patch: every +/- line is content.
+              for line in f["patch"].splitlines():
+                  if line.startswith("+") and SUPPRESS.search(line):
+                      suppress_hits.append(f"{f['filename']}: {line[1:].strip()[:120]}")
+                  if line.startswith("-") and re.search(r"\bdef test_", line):
+                      deleted_tests.append(f"{f['filename']}: {line[1:].strip()[:120]}")
+
+          too_many = len(files) >= 300  # the compare API lists at most 300 files
+          lines = [f"**PR kind:** {'untrusted (agent/fork)' if untrusted else 'trusted (owner/Dependabot)'}", ""]
+          for title, items in (("Red-zone files", red_hits), ("Added suppressions", suppress_hits),
+                               ("Files without an inspectable patch", uninspectable),
+                               ("Deleted tests (info)", deleted_tests)):
+              lines.append(f"**{title}:** {len(items)}")
+              lines += [f"- `{i}`" for i in items]
+          if too_many:
+              lines.append("**300+ files: list may be truncated.**")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as s:
+              s.write("\n".join(lines) + "\n")
+          # Indented, so a file name or patch line from the PR is easy to tell from the script's own output.
+          print("\n".join("  " + line for line in lines))
+
+          if untrusted and (red_hits or suppress_hits or uninspectable or too_many):
+              print("::error::Agent PRs may not touch the red zone, add suppressions, or carry uninspectable files. The owner makes these changes.")
+              sys.exit(1)
+          PY

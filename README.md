@@ -64,17 +64,26 @@ Rollback = revert that commit (through a PR, see below).
 ### Branch protection (how changes reach `main`)
 
 `main` auto-deploys to staging, which holds real data, so nothing lands on it without a PR, green
-CI and the owner. Two repository rulesets, kept as code in `.github/rulesets/` and applied with
+CI and the owner. Three repository rulesets, kept as code in `.github/rulesets/` and applied with
 `gh api -X POST repos/Qyang04/duit/rulesets --input <file>` (to change one: `PUT .../rulesets/<id>`):
 
 | Ruleset | Rules | Who may bypass |
 |---|---|---|
-| `protect-main` | No deletion, no force push, PR required, required checks `test`, `web`, `image (api)`, `image (web)` pinned to GitHub Actions (`integration_id` 15368, so no other token can post a fake green status) | Deploy key only |
+| `protect-main` | No deletion, no force push, PR required, required checks `test`, `web`, `image (api)`, `image (web)`, `red-zone` pinned to GitHub Actions (`integration_id` 15368, so no other token can post a fake green status) | Deploy key only |
 | `protect-main-review` | PR needs 1 approval from a code owner (`.github/CODEOWNERS`: `* @Qyang04`), stale approvals dismissed, the last push must be approved by someone else | Admin (via a PR only) and the deploy key |
+| `protect-branches` | Only the bypass actors may create, push to or delete a branch, except under `agent/**` | Admin, Dependabot (app 29110) and the deploy key |
 
 A bypass covers only its own ruleset, so the owner can merge their own PR without an approval
 but never with red CI; an agent's PR needs green CI and the owner's approval (an approval from a
 bot or app identity is not a code-owner approval). Nobody pushes to `main` directly.
+
+An AI agent can therefore push only to `agent/**`. The `red-zone` job (`.github/workflows/guard.yml`,
+the source of truth for the list) treats a PR from there, or from a fork, as untrusted: it fails if
+the PR touches the **red zone** (auth, crypto, ingestion, schema, deploy, CI, dependencies, secrets
+and the tests that guard them), adds a check suppression such as `noqa`, or carries a file whose
+diff can't be read. The owner makes those changes. The job reads `main...<commit>` from the API and
+never checks out PR code. It does not stop web code from calling `fetch`: the browser-side boundary
+is the CSP (`connect-src 'self'`).
 
 The one direct pusher is `deploy-staging`: `GITHUB_TOKEN` cannot bypass rulesets, so the job
 checks out with a write **deploy key** (`STAGING_DEPLOY_KEY`) and pushes the tag bump over SSH. The
