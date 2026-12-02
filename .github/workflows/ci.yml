@@ -133,6 +133,8 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+          # Never reuse the runtime stage: its apt/apk upgrade would keep the packages of the day it was cached.
+          no-cache-filters: runtime
       - name: Smoke test (the worker's driver loads Debian's libpq)
         # Tests use the psycopg-binary wheel; only the image uses the system libpq. Check it here,
         # not by a worker crash-looping in the cluster.
