@@ -37,3 +37,4 @@ export function tiltFor(id: string): number {
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
   return ((Math.abs(h) % 7) - 3) * 0.9;
 }
+// @ts-ignore
