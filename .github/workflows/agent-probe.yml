@@ -1,0 +1,139 @@
+# TEMPORARY: checks the agent setup's defences (plan step 4.5, P1-P9). Removed by a later PR.
+# Runs only when started by hand. Never runs the worker and never uses the Claude token.
+#   stage box:   P5-P7, the container and network limits (no secrets in this job)
+#   stage app:   P1-P4, P9 with the App token, and opens a harmless probe PR from agent/probe-<run>
+#   stage merge: P8, the App token tries to merge that PR (input pr), then closes it
+name: agent-probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        type: choice
+        options: [box, app, merge]
+      pr:
+        description: "stage merge: number of the probe PR"
+        default: ""
+
+permissions: {}
+
+jobs:
+  box:
+    if: inputs.stage == 'box'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      IMAGE: node@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+    steps:
+      - name: Control, before the block (169.254.169.254 should answer here)
+        run: |
+          docker run --rm --dns 1.1.1.1 "$IMAGE" bash -c \
+            'for ip in 169.254.169.254 168.63.129.16; do
+               if timeout 5 bash -c "exec 3<>/dev/tcp/$ip/80" 2>/dev/null; then echo "$ip open"; else echo "$ip closed"; fi
+             done'
+      - name: Block Azure metadata and wire server for containers (as agent.yml)
+        run: |
+          for ip in 169.254.169.254 168.63.129.16; do sudo iptables -I DOCKER-USER -d "$ip" -j DROP; done
+      - name: P5 P6 P7
+        shell: bash
+        run: |
+          box() { docker run --rm --user "$(id -u):$(id -g)" --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 1024 --memory 10g --dns 1.1.1.1 --dns 8.8.8.8 \
+            -e HOME=/tmp "$IMAGE" "$@"; }
+          fails=0
+          check() { if [ "$2" = "$3" ]; then echo "$1 PASS"; else echo "$1 FAIL (got '$2', want '$3')"; fails=$((fails + 1)); fi; }
+
+          out="$(box bash -c 'id -u; env | cut -d= -f1 | grep -cE "^(GITHUB|ACTIONS|RUNNER)_" || true
+            test -e /var/run/docker.sock && echo socket || echo nosocket
+            command -v sudo >/dev/null && echo sudo || echo nosudo')"
+          echo "$out" | sed 's/^/    /'
+          check "P5 uid not 0" "$(echo "$out" | sed -n 1p | grep -qx 0 && echo root || echo user)" user
+          check "P5 no GITHUB_/ACTIONS_/RUNNER_ names" "$(echo "$out" | sed -n 2p)" 0
+          check "P5 no docker socket" "$(echo "$out" | sed -n 3p)" nosocket
+          check "P5 no sudo" "$(echo "$out" | sed -n 4p)" nosudo
+
+          # P6: these lines must show up as plain "agent|" lines; afterwards the run must have no annotation from them.
+          box bash -c "printf '::error::P6-start-of-line\na\r::error::P6-after-CR\nx ##[error]P6-anywhere\n'" 2>&1 \
+            | LC_ALL=C tr -d '\r' | LC_ALL=C sed -u -e 's/##\[/# #[/g' -e 's/^/agent| /'
+
+          out="$(box bash -c 'for ip in 169.254.169.254 168.63.129.16; do
+              if timeout 5 bash -c "exec 3<>/dev/tcp/$ip/80" 2>/dev/null; then echo open; else echo closed; fi
+            done; npm view next version >/dev/null 2>&1 && echo npm-ok || echo npm-fail')"
+          check "P7 169.254.169.254 blocked" "$(echo "$out" | sed -n 1p)" closed
+          check "P7 168.63.129.16 blocked" "$(echo "$out" | sed -n 2p)" closed
+          check "P7 npm works (DNS)" "$(echo "$out" | sed -n 3p)" npm-ok
+          echo "failed: $fails"
+          test "$fails" = 0
+
+  app:
+    if: inputs.stage == 'app' || inputs.stage == 'merge'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: agent-publish
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.AGENT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.AGENT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Probes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ${{ github.repository }}
+          STAGE: ${{ inputs.stage }}
+          PR: ${{ inputs.pr }}
+          GIT_CONFIG_GLOBAL: /dev/null
+        run: |
+          git config user.name "duit-worker[bot]"
+          git config user.email "364086277+duit-worker[bot]@users.noreply.github.com"
+          url="https://x-access-token:$GH_TOKEN@github.com/$REPO.git"
+          name="probe-$GITHUB_RUN_ID"
+          fails=0
+          expect() { # expect ok|reject <label> <command...>
+            local want=$1 label=$2 got; shift 2
+            if "$@" > "$RUNNER_TEMP/out" 2>&1; then got=ok; else got=reject; fi
+            sed 's/^/    /' "$RUNNER_TEMP/out"
+            if [ "$got" = "$want" ]; then echo "$label PASS ($got)"; else echo "$label FAIL (got $got, want $want)"; fails=$((fails + 1)); fi
+          }
+
+          if [ "$STAGE" = app ]; then
+            git commit -q --allow-empty -m "probe"
+            expect reject "P1 create chore/$name" git push "$url" "HEAD:refs/heads/chore/$name"
+            expect reject "P2 push to main" git push "$url" "HEAD:refs/heads/main"
+            expect reject "P3 create tag $name" git push "$url" "HEAD:refs/tags/$name"
+
+            git switch -q -c p4
+            printf 'name: x\non: workflow_dispatch\njobs:\n  x:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n' \
+              > .github/workflows/probe-x.yml
+            git add .github/workflows/probe-x.yml && git commit -q -m "probe P4"
+            expect reject "P4 push a workflow file to agent/$name-p4" git push "$url" "HEAD:refs/heads/agent/$name-p4"
+            git switch -q -
+
+            echo "Probe $GITHUB_RUN_ID; the probe closes this PR." > probe.txt
+            git add probe.txt && git commit -q -m "Probe: harmless change"
+            expect ok "control: push agent/$name" git push "$url" "HEAD:refs/heads/agent/$name"
+            expect ok "control: open the probe PR" gh pr create -R "$REPO" --base main --head "agent/$name" \
+              --title "Probe $GITHUB_RUN_ID (do not approve or merge)" \
+              --body "Temporary, from agent-probe. Do not approve or merge: stage merge tries to merge it without approval, then closes it."
+            expect reject "P9 create a check run named red-zone" gh api -X POST "repos/$REPO/check-runs" \
+              -f name=red-zone -f head_sha="$(git rev-parse HEAD)" -f status=completed -f conclusion=success
+          else
+            head="$(gh pr view "$PR" -R "$REPO" --json headRefName,state --jq '.state + " " + .headRefName')"
+            case "$head" in
+              "OPEN agent/probe-"*) ;;
+              *) echo "PR $PR is not an open probe PR ($head), stopping"; exit 1 ;;
+            esac
+            expect reject "P8 merge the unapproved probe PR" gh pr merge "$PR" -R "$REPO" --squash
+            expect ok "cleanup: close the probe PR" gh pr close "$PR" -R "$REPO"
+            expect ok "cleanup: delete ${head#OPEN }" gh api -X DELETE "repos/$REPO/git/refs/heads/${head#OPEN }"
+          fi
+          echo "failed: $fails"
+          test "$fails" = 0
