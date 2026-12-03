@@ -133,7 +133,7 @@ function Ledger() {
     <main className="mx-auto max-w-5xl px-4 pt-10 sm:px-8 sm:pt-14">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="eyebrow">Buku akaun</p>
+          <p className="eyebrow">Account book</p>
           <h1 className="mt-1 font-display text-5xl tracking-tight sm:text-6xl">Ledger</h1>
         </div>
         <p className="hidden items-center gap-1.5 text-xs text-ink-3 sm:flex">

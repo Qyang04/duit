@@ -17,7 +17,7 @@ const mono = IBM_Plex_Mono({
 
 export const metadata: Metadata = {
   title: "Duit",
-  description: "Buku akaun: your personal ledger",
+  description: "Account book: your personal ledger",
   robots: { index: false, follow: false },
 };
 
