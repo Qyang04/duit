@@ -64,7 +64,7 @@ Rollback = revert that commit (through a PR, see below).
 ### Branch protection (how changes reach `main`)
 
 `main` auto-deploys to staging, which holds real data, so nothing lands on it without a PR, green
-CI and the owner. Three repository rulesets, kept as code in `.github/rulesets/` and applied with
+CI and the owner. Four repository rulesets, kept as code in `.github/rulesets/` and applied with
 `gh api -X POST repos/Qyang04/duit/rulesets --input <file>` (to change one: `PUT .../rulesets/<id>`):
 
 | Ruleset | Rules | Who may bypass |
@@ -72,6 +72,7 @@ CI and the owner. Three repository rulesets, kept as code in `.github/rulesets/`
 | `protect-main` | No deletion, no force push, PR required, required checks `test`, `web`, `image (api)`, `image (web)`, `red-zone` pinned to GitHub Actions (`integration_id` 15368, so no other token can post a fake green status) | Deploy key only |
 | `protect-main-review` | PR needs 1 approval from a code owner (`.github/CODEOWNERS`: `* @Qyang04`), stale approvals dismissed, the last push must be approved by someone else | Admin (via a PR only) and the deploy key |
 | `protect-branches` | Only the bypass actors may create, push to or delete a branch, except under `agent/**` | Admin, Dependabot (app 29110) and the deploy key |
+| `protect-tags` | Only an admin may create, move or delete a tag | Admin |
 
 A bypass covers only its own ruleset, so the owner can merge their own PR without an approval
 but never with red CI; an agent's PR needs green CI and the owner's approval (an approval from a
@@ -79,9 +80,9 @@ bot or app identity is not a code-owner approval). Nobody pushes to `main` direc
 
 An AI agent can therefore push only to `agent/**`. The `red-zone` job (`.github/workflows/guard.yml`,
 the source of truth for the list) treats a PR from there, or from a fork, as untrusted: it fails if
-the PR touches the **red zone** (auth, crypto, ingestion, schema, deploy, CI, dependencies, secrets
-and the tests that guard them), adds a check suppression such as `noqa`, or carries a file whose
-diff can't be read. The owner makes those changes. The job reads `main...<commit>` from the API and
+the PR touches the **red zone** (auth, crypto, ingestion, schema, deploy, CI, dependencies, secrets,
+the tests that guard them, and files that would override one of these, e.g. `ruff.toml`), adds a
+check suppression such as `noqa`, or carries a file whose diff can't be read. The owner makes those changes. The job reads `main...<commit>` from the API and
 never checks out PR code. It does not stop web code from calling `fetch`: the browser-side boundary
 is the CSP (`connect-src 'self'`).
 
@@ -98,6 +99,21 @@ Merging from a phone: in the PR, tick "Merge without waiting for requirements to
 rules)". Verified in the mobile browser (github.com); not tried in the GitHub app.
 In an emergency (e.g. CI outage) an admin can set `protect-main`'s `enforcement` to `disabled`
 and re-enable it afterwards.
+
+### Cloud agent (`.github/workflows/agent.yml`)
+
+The owner puts the label `agent` on their own issue. Job `work` runs the worker (`.github/agent/worker.sh`)
+on a copy of the tree in a container that has the Claude plan token but no GitHub token; job `publish`, on a
+fresh runner that executes nothing from that tree, pushes it to `agent/<issue>-<run>` and opens a PR as the
+GitHub App `duit-worker` (contents and pull requests only). Comments and other people's issues are ignored.
+
+- Kill switch: `gh variable set AGENT_ENABLED --body false`. It stops new runs, not a leaked token. To revoke
+  the token: claude.ai > Settings > Account > Log Out (signs out everywhere, `setup-token` tokens included).
+- Secrets, each in an environment limited to `main`: `agent-llm` has `CLAUDE_CODE_OAUTH_TOKEN` (from
+  `claude setup-token`, valid one year), `agent-publish` has `AGENT_APP_PRIVATE_KEY`.
+- To bring an agent PR up to date, don't press "Update branch": the owner would be the last pusher, and their
+  approval would not count. Close the PR, then remove and re-add the label.
+- `WORKER` and `IMAGE` in the workflow are pinned by hand; Dependabot does not see them.
 
 ## Settings
 
