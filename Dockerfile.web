@@ -13,7 +13,7 @@ RUN npm run build && node scripts/csp.mjs out > security-headers.conf
 
 # From GHCR: NGINX publishes nginx-unprivileged there first; the Docker Hub copy (nginxinc/) lagged
 # security releases by weeks (1.30.7/1.30.8 never reached it).
-FROM ghcr.io/nginx/nginx-unprivileged:1.30.8-alpine3.24 AS runtime
+FROM ghcr.io/nginx/nginx-unprivileged:1.31.10-alpine3.24 AS runtime
 USER root
 # Alpine security fixes published since the base image was built.
 RUN apk upgrade --no-cache
